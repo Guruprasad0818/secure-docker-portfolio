@@ -1,0 +1,72 @@
+version: '3.8'
+
+services:
+  # ==========================================
+  # 1. THE FRONTEND: Reverse Proxy (Nginx)
+  # ==========================================
+  proxy:
+    image: nginx:alpine
+    ports:
+      - "80:80" # Exposes port 80 to the outside world
+    volumes:
+      # Mounts our config file as Read-Only (ro) for security
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - frontend_net # Only connects to the frontend network
+    depends_on:
+      api:
+        condition: service_healthy # Won't route traffic until the API is fully ready
+
+  # ==========================================
+  # 2. THE MIDDLEWARE: Backend API (FastAPI)
+  # ==========================================
+  api:
+    build: 
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped # Automatically restarts if it crashes
+    env_file:
+      - .env # Pulls secrets from our .env file safely
+    networks:
+      - frontend_net # Talks to Nginx
+      - backend_net  # Talks to the Database
+    depends_on:
+      db:
+        condition: service_healthy # Won't start until Postgres is ready to accept connections
+
+  # ==========================================
+  # 3. THE BACKEND: Database (PostgreSQL)
+  # ==========================================
+  db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: ${DB_USER}         # Injected from .env
+      POSTGRES_PASSWORD: ${DB_PASSWORD} # Injected from .env
+      POSTGRES_DB: ${DB_NAME}           # Injected from .env
+    volumes:
+      - pgdata:/var/lib/postgresql/data # Saves database data so it isn't lost on restart
+    networks:
+      - backend_net # ONLY on the backend network. Hidden from the internet.
+    healthcheck:
+      # A custom script to verify the database is actually ready, not just booted up
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+# ==========================================
+# DevSecOps Feature: Network Segregation
+# ==========================================
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    internal: true # SECURITY GOLD MINE: Cuts off all outside internet access to this network
+
+# ==========================================
+# Data Persistence
+# ==========================================
+volumes:
+  pgdata: # Creates a managed Docker volume for our database
